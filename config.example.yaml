@@ -1,0 +1,40 @@
+# 复制本文件为 config.yaml 后填写（config.yaml 已被 .gitignore 忽略，不会提交到仓库）
+
+# 配置 plex 连接
+auth:
+  # Plex 地址，例如 http://127.0.0.1:32400 或你的反向代理地址
+  baseurl: "http://127.0.0.1:32400"
+  # Plex Token（查看方法见 README）
+  token: ""
+
+# 仅处理最近 N 天内新增的媒体，0 表示不限制
+daysAgo: 0
+
+# 是否开启排序标题转拼音首字母功能
+sortTitle: true
+# 是否开启标签翻译功能
+transTags: true
+# 标签翻译字典路径，相对路径基于脚本所在目录，也可以是 URL
+tagsFile: "tags.yaml"
+
+# 允许操作的库类型，true 允许，false 禁用
+allowLibs:
+  movie:
+    movie: true
+    collection: true
+  show:
+    show: true
+    collection: true
+  artist:
+    artist: true
+    album: true
+    track: true
+    collection: true
+
+# 允许操作的标签类型，true 允许，false 禁用
+allowTags:
+  Genre: true
+  Mood: true
+  Style: true
+  Country: true
+  Director: false

@@ -1,0 +1,4 @@
+plexapi>=4.15
+pypinyin>=0.50
+PyYAML>=6.0
+requests>=2.31
