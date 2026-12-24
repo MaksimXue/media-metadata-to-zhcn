@@ -246,7 +246,7 @@ def load_config(argv: list[str] | None = None) -> tuple[Config, dict, dict]:
 def make_session() -> requests.Session:
     session = requests.Session()
     retry = Retry(
-        total=3,
+        total=2,
         backoff_factor=0.5,
         status_forcelist=(429, 500, 502, 503, 504),
         allowed_methods=("GET", "PUT", "DELETE"),
@@ -335,7 +335,7 @@ def fetch_metadata(baseurl: str, token: str, media_key: str, session: requests.S
     resp = session.get(
         url,
         headers={"X-Plex-Token": token, "Accept": "application/json"},
-        timeout=20,
+        timeout=15,
     )
     resp.raise_for_status()
     container = resp.json().get("MediaContainer", {}) or {}
@@ -343,20 +343,43 @@ def fetch_metadata(baseurl: str, token: str, media_key: str, session: requests.S
     return items[0] or {}
 
 
+def get_obj_tags(media, tag_field: str) -> list[str] | None:
+    """从媒体对象自身属性读取标签；对象没有该属性时返回 None，由调用方回退到 REST 接口。"""
+    try:
+        values = getattr(media, tag_field)
+    except AttributeError:
+        return None
+    if not isinstance(values, list):
+        return None
+    result = []
+    for item in values:
+        tag = getattr(item, "tag", None)
+        if tag is None and isinstance(item, str):
+            tag = item
+        if tag:
+            result.append(tag)
+    return result
+
+
 def op_tag(media, transdict: dict[str, str], trans_tag_set: set[str], allow_types: list[str],
            allow_tags: dict[str, str], baseurl: str, token: str,
            session: requests.Session, dry_run: bool = False) -> bool:
     """翻译单个媒体的标签。返回是否发生变更。
 
-    只替换“有中文译名且译名与原标签不同”的标签，其余标签保持原样；
-    相比原版“先删光再全部重写”，可避免中途失败导致标签丢失。
+    优先读取媒体对象自带的标签属性（library.search 返回的对象已包含），避免逐个再发
+    GET /library/metadata 请求；对象缺少该属性时才回退到 REST 接口。
+    只替换“有中文译名且译名与原标签不同”的标签，其余标签保持原样。
     """
     if getattr(media, "type", None) not in allow_types:
         return False
-    metadata = fetch_metadata(baseurl, token, media.key, session)
+    metadata: dict | None = None  # 仅当对象缺少标签属性时才请求 REST
     changed = False
     for tag_name, tag_field in allow_tags.items():
-        raw_tags = [t.get("tag") for t in (metadata.get(tag_name) or []) if t.get("tag")]
+        raw_tags = get_obj_tags(media, tag_field)
+        if raw_tags is None:
+            if metadata is None:
+                metadata = fetch_metadata(baseurl, token, media.key, session)
+            raw_tags = [t.get("tag") for t in (metadata.get(tag_name) or []) if t.get("tag")]
         if not raw_tags:
             continue
         to_remove = [t for t in raw_tags if t in transdict and transdict[t] != t]
@@ -427,14 +450,21 @@ def main(cfg: Config, allow_libs: dict, allow_tags: dict) -> int:
     if cfg.trans_tags:
         transdict = load_tags(cfg.tags_file, session)
         trans_tag_set = set(transdict.keys())
-        for media in op_medias:
+        total_media = len(op_medias)
+        logging.info("开始标签翻译，共 %d 个媒体（字典 %d 条）", total_media, len(transdict))
+        changed_count = 0
+        for idx, media in enumerate(op_medias, 1):
             try:
-                op_tag(media, transdict, trans_tag_set, allow_types, allow_tags,
-                       cfg.baseurl, cfg.token, session, cfg.dry_run)
+                if op_tag(media, transdict, trans_tag_set, allow_types, allow_tags,
+                          cfg.baseurl, cfg.token, session, cfg.dry_run):
+                    changed_count += 1
             except Exception as exc:
                 failed.append((getattr(media, "title", "?"), str(exc)))
                 logging.debug("处理 <%s> 失败", getattr(media, "title", "?"), exc_info=True)
-        logging.info("标签翻译完成，耗时 %.1fs", time.time() - t4)
+            if idx % 50 == 0 or idx == total_media:
+                logging.info("标签翻译进度 %d/%d（已变更 %d 个媒体，失败 %d 个）",
+                             idx, total_media, changed_count, len(failed))
+        logging.info("标签翻译完成，耗时 %.1fs，共变更 %d 个媒体", time.time() - t4, changed_count)
 
     total = time.time() - t1
     if failed:

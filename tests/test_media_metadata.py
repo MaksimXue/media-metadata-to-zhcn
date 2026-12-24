@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -188,6 +189,46 @@ class TestOps(unittest.TestCase):
             self.assertTrue(mod.op_tag(m, trans, set(trans), ["movie"], {"Genre": "genres"},
                                        "http://plex", "tok", mock.Mock(), dry_run=True))
         self.assertEqual(m.edits, [])
+
+    def test_op_tag_uses_object_tags_without_rest(self):
+        # 对象自带标签属性时不应再发 REST 请求
+        m = FakeMedia(title="x")
+        m.genres = [SimpleNamespace(tag="Action"), SimpleNamespace(tag="Drama")]
+        trans = {"Action": "动作", "Drama": "剧情"}
+        with mock.patch.object(mod, "fetch_metadata") as fm:
+            changed = mod.op_tag(m, trans, set(trans), ["movie"], {"Genre": "genres"},
+                                 "http://plex", "tok", mock.Mock())
+            fm.assert_not_called()
+        self.assertTrue(changed)
+        self.assertEqual(m.edits, [
+            ("tags", "genres", ["Action", "Drama"], False, True),
+            ("tags", "genres", ["动作", "剧情"], True, False),
+        ])
+
+    def test_op_tag_empty_object_tags_skips_rest(self):
+        # 属性存在但为空列表：确实没有标签，不需要 REST 请求
+        m = FakeMedia(title="x")
+        m.genres = []
+        with mock.patch.object(mod, "fetch_metadata") as fm:
+            changed = mod.op_tag(m, {"Action": "动作"}, {"Action"}, ["movie"], {"Genre": "genres"},
+                                 "http://plex", "tok", mock.Mock())
+            fm.assert_not_called()
+        self.assertFalse(changed)
+
+    def test_op_tag_fallback_rest_when_attr_missing(self):
+        m = FakeMedia(title="x")
+        metadata = {"Genre": [{"tag": "Action"}]}
+        with mock.patch.object(mod, "fetch_metadata", return_value=metadata) as fm:
+            changed = mod.op_tag(m, {"Action": "动作"}, {"Action"}, ["movie"], {"Genre": "genres"},
+                                 "http://plex", "tok", mock.Mock())
+            fm.assert_called_once()
+        self.assertTrue(changed)
+
+    def test_get_obj_tags(self):
+        self.assertIsNone(mod.get_obj_tags(FakeMedia(), "genres"))
+        m = FakeMedia()
+        m.genres = [SimpleNamespace(tag="Action"), SimpleNamespace(tag=""), "Drama"]
+        self.assertEqual(mod.get_obj_tags(m, "genres"), ["Action", "Drama"])
 
     def test_unlock_tags(self):
         m = FakeMedia(title="x")
