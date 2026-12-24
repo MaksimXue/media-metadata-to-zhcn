@@ -3,6 +3,7 @@
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -225,10 +226,39 @@ class TestOps(unittest.TestCase):
         self.assertTrue(changed)
 
     def test_get_obj_tags(self):
-        self.assertIsNone(mod.get_obj_tags(FakeMedia(), "genres"))
+        self.assertIsNone(mod.get_obj_tags(FakeMedia(), "Genre", "genres"))
         m = FakeMedia()
         m.genres = [SimpleNamespace(tag="Action"), SimpleNamespace(tag=""), "Drama"]
-        self.assertEqual(mod.get_obj_tags(m, "genres"), ["Action", "Drama"])
+        self.assertEqual(mod.get_obj_tags(m, "Genre", "genres"), ["Action", "Drama"])
+
+    def test_get_obj_tags_from_xml(self):
+        # Movie/Show 没有 styles/moods 属性时，从对象底层 XML 读取
+        m = FakeMedia()
+        m._data = ET.fromstring('<Video><Genre tag="Action"/><Style tag="Anime"/></Video>')
+        self.assertEqual(mod.get_obj_tags(m, "Style", "styles"), ["Anime"])
+        # 存在标签元素但缺少 Mood 元素：表示确实没有 Mood 标签，不应回退 REST
+        self.assertEqual(mod.get_obj_tags(m, "Mood", "moods"), [])
+
+    def test_get_obj_tags_no_tag_elements_returns_none(self):
+        m = FakeMedia()
+        m._data = ET.fromstring("<Video></Video>")
+        self.assertIsNone(mod.get_obj_tags(m, "Genre", "genres"))
+
+    def test_op_tag_movie_xml_styles_without_rest(self):
+        # 影视媒体：genres 走属性、styles/moods 走 XML，全程不发 REST 请求
+        m = FakeMedia(title="x")
+        m.genres = [SimpleNamespace(tag="Action")]
+        m._data = ET.fromstring('<Video><Genre tag="Action"/><Style tag="Anime"/><Mood tag="Dark"/></Video>')
+        trans = {"Action": "动作", "Anime": "动画", "Dark": "黑暗"}
+        allow = {"Genre": "genres", "Style": "styles", "Mood": "moods"}
+        with mock.patch.object(mod, "fetch_metadata") as fm:
+            changed = mod.op_tag(m, trans, set(trans), ["movie"], allow, "http://plex", "tok", mock.Mock())
+            fm.assert_not_called()
+        self.assertTrue(changed)
+        tag_edits = [e for e in m.edits if e[0] == "tags"]
+        self.assertIn(("tags", "genres", ["Action"], False, True), tag_edits)
+        self.assertIn(("tags", "styles", ["Anime"], False, True), tag_edits)
+        self.assertIn(("tags", "moods", ["Dark"], False, True), tag_edits)
 
     def test_unlock_tags(self):
         m = FakeMedia(title="x")
